@@ -46,11 +46,14 @@ def drug_recommendation_mimic3_fn(patient: Patient):
         # inj_time_groups = []
 
         originalamount_normalizeds = []
+        amount_normalizeds = []
         amount_delta_levels = [] # 离散等级 (相对差分箱)
         delta_abs_s = [] # 绝对差
         delta_rels = [] # 相对差
         delta_signs = [] # 符号特征 (-1, 0, 1)
         amount_conts = [] # 对值进行 log1p 变换
+
+        amount_cont_levels = [] # 对值进行 log1p 变换后的离散等级
 
         # amount_delta_levels_int = []
 
@@ -65,6 +68,12 @@ def drug_recommendation_mimic3_fn(patient: Patient):
 
             originalamount_normalized_group = [event[9] for event in group_list]
             originalamount_normalizeds.append(originalamount_normalized_group)
+
+            amount_normalized_group = [event[10] for event in group_list]
+            amount_normalizeds.append(amount_normalized_group)
+
+            amount_cont_levels_group = [event[11] for event in group_list]
+            amount_cont_levels.append(amount_cont_levels_group)
 
             amount_delta_level = [event[4] for event in group_list]
             delta_abs = [event[5] for event in group_list]
@@ -102,6 +111,7 @@ def drug_recommendation_mimic3_fn(patient: Patient):
                 "inj_amt": amount_groups,
                 "inj_org_amt": originalamount_groups,
                 "inj_org_amt_levels": originalamount_normalizeds,
+                "inj_amt_levels": amount_normalizeds,
                 "inj_item": inj_itemid_groups,
                 # "interpretation_flag": interpretation_groups,
                 # "ab_itemid": ab_itemid_groups,
@@ -110,12 +120,13 @@ def drug_recommendation_mimic3_fn(patient: Patient):
                 "gender": patient.gender,  # 添加性别信息
                 "HADM_time":str(visit.HADM_time),
                 "patient.birth_datetime":birth_datetime,
-                "inj_amt_levels": amount_delta_levels,
+                "amount_delta_levels": amount_delta_levels,
                 # "inj_amt_levels_int": amount_delta_levels_int,
                 "delta_abs_s": delta_abs_s,
                 "delta_rels": delta_rels,
                 "delta_signs": delta_signs,
-                "amount_conts": amount_conts
+                "amount_conts": amount_conts,
+                "amount_cont_levels": amount_cont_levels
             }
         )
     if len(samples) < 1:
@@ -136,12 +147,14 @@ def drug_recommendation_mimic3_fn(patient: Patient):
     samples[0]["gender"] = [samples[0]["gender"]]
     samples[0]["HADM_time"] = [samples[0]["HADM_time"]]
     samples[0]["inj_org_amt_levels"] = [samples[0]["inj_org_amt_levels"]]
+    samples[0]["amount_delta_levels"] = [samples[0]["amount_delta_levels"]]
     samples[0]["inj_amt_levels"] = [samples[0]["inj_amt_levels"]]
     # samples[0]["inj_amt_levels_int"] = [samples[0]["inj_amt_levels_int"]]
     samples[0]["delta_abs_s"] = [samples[0]["delta_abs_s"]]
     samples[0]["delta_rels"] = [samples[0]["delta_rels"]]
     samples[0]["delta_signs"] = [samples[0]["delta_signs"]]
     samples[0]["amount_conts"] = [samples[0]["amount_conts"]]
+    samples[0]["amount_cont_levels"] = [samples[0]["amount_cont_levels"]]
     # samples[0]["lab_inj_flag_groups"] = [samples[0]["lab_inj_flag_groups"]]
     # samples[0]["lab_inj_merged_list"] = [samples[0]["lab_inj_merged_list"]]
     # samples[0]["lab_inj_flag_merged_list"] = [samples[0]["lab_inj_flag_merged_list"]]
@@ -164,11 +177,13 @@ def drug_recommendation_mimic3_fn(patient: Patient):
         samples[i]["HADM_time"] = samples[i - 1]["HADM_time"] + [samples[i]["HADM_time"]]
         samples[i]["inj_org_amt_levels"] = samples[i - 1]["inj_org_amt_levels"] + [samples[i]["inj_org_amt_levels"]]
         samples[i]["inj_amt_levels"] = samples[i - 1]["inj_amt_levels"] + [samples[i]["inj_amt_levels"]]
+        samples[i]["amount_delta_levels"] = samples[i - 1]["amount_delta_levels"] + [samples[i]["amount_delta_levels"]]
         # samples[i]["inj_amt_levels_int"] = samples[i - 1]["inj_amt_levels_int"] + [samples[i]["inj_amt_levels_int"]]
         samples[i]["delta_abs_s"] = samples[i - 1]["delta_abs_s"] + [samples[i]["delta_abs_s"]]
         samples[i]["delta_rels"] = samples[i - 1]["delta_rels"] + [samples[i]["delta_rels"]]
         samples[i]["delta_signs"] = samples[i - 1]["delta_signs"] + [samples[i]["delta_signs"]]
         samples[i]["amount_conts"] = samples[i - 1]["amount_conts"] + [samples[i]["amount_conts"]]
+        samples[i]["amount_cont_levels"] = samples[i - 1]["amount_cont_levels"] + [samples[i]["amount_cont_levels"]]
         # samples[i]["lab_inj_flag_groups"] = samples[i - 1]["lab_inj_flag_groups"] + [samples[i]["lab_inj_flag_groups"]]
         # samples[i]["lab_inj_merged_list"] = samples[i - 1]["lab_inj_merged_list"] + [samples[i]["lab_inj_merged_list"]]
         # samples[i]["lab_inj_flag_merged_list"] = samples[i - 1]["lab_inj_flag_merged_list"] + [samples[i]["lab_inj_flag_merged_list"]]
@@ -212,11 +227,14 @@ def drug_recommendation_mimic4_fn(patient: Patient):
         # inj_time_groups = []
 
         originalamount_normalizeds = []
+        amount_normalizeds = []
         amount_delta_levels = [] # 离散等级 (相对差分箱)
         delta_abs_s = [] # 绝对差
         delta_rels = [] # 相对差
         delta_signs = [] # 符号特征 (-1, 0, 1)
         amount_conts = [] # 对值进行 log1p 变换
+
+        amount_cont_levels = [] # 对值进行 log1p 变换后的离散等级
 
         # amount_delta_levels_int = []
 
@@ -231,6 +249,12 @@ def drug_recommendation_mimic4_fn(patient: Patient):
 
             originalamount_normalized_group = [event[9] for event in group_list]
             originalamount_normalizeds.append(originalamount_normalized_group)
+
+            amount_normalized_group = [event[10] for event in group_list]
+            amount_normalizeds.append(amount_normalized_group)
+
+            amount_cont_levels_group = [event[11] for event in group_list]
+            amount_cont_levels.append(amount_cont_levels_group)
 
             amount_delta_level = [event[4] for event in group_list]
             delta_abs = [event[5] for event in group_list]
@@ -268,6 +292,7 @@ def drug_recommendation_mimic4_fn(patient: Patient):
                 "inj_amt": amount_groups,
                 "inj_org_amt": originalamount_groups,
                 "inj_org_amt_levels": originalamount_normalizeds,
+                "inj_amt_levels": amount_normalizeds,
                 "inj_item": inj_itemid_groups,
                 # "interpretation_flag": interpretation_groups,
                 # "ab_itemid": ab_itemid_groups,
@@ -276,12 +301,13 @@ def drug_recommendation_mimic4_fn(patient: Patient):
                 "gender": patient.gender,  # 添加性别信息
                 "HADM_time":str(visit.HADM_time),
                 "patient.birth_datetime":birth_datetime,
-                "inj_amt_levels": amount_delta_levels,
+                "amount_delta_levels": amount_delta_levels,
                 # "inj_amt_levels_int": amount_delta_levels_int,
                 "delta_abs_s": delta_abs_s,
                 "delta_rels": delta_rels,
                 "delta_signs": delta_signs,
-                "amount_conts": amount_conts
+                "amount_conts": amount_conts,
+                "amount_cont_levels": amount_cont_levels
             }
         )
     if len(samples) < 1:
@@ -302,12 +328,14 @@ def drug_recommendation_mimic4_fn(patient: Patient):
     samples[0]["gender"] = [samples[0]["gender"]]
     samples[0]["HADM_time"] = [samples[0]["HADM_time"]]
     samples[0]["inj_org_amt_levels"] = [samples[0]["inj_org_amt_levels"]]
+    samples[0]["amount_delta_levels"] = [samples[0]["amount_delta_levels"]]
     samples[0]["inj_amt_levels"] = [samples[0]["inj_amt_levels"]]
     # samples[0]["inj_amt_levels_int"] = [samples[0]["inj_amt_levels_int"]]
     samples[0]["delta_abs_s"] = [samples[0]["delta_abs_s"]]
     samples[0]["delta_rels"] = [samples[0]["delta_rels"]]
     samples[0]["delta_signs"] = [samples[0]["delta_signs"]]
     samples[0]["amount_conts"] = [samples[0]["amount_conts"]]
+    samples[0]["amount_cont_levels"] = [samples[0]["amount_cont_levels"]]
     # samples[0]["lab_inj_flag_groups"] = [samples[0]["lab_inj_flag_groups"]]
     # samples[0]["lab_inj_merged_list"] = [samples[0]["lab_inj_merged_list"]]
     # samples[0]["lab_inj_flag_merged_list"] = [samples[0]["lab_inj_flag_merged_list"]]
@@ -330,11 +358,13 @@ def drug_recommendation_mimic4_fn(patient: Patient):
         samples[i]["HADM_time"] = samples[i - 1]["HADM_time"] + [samples[i]["HADM_time"]]
         samples[i]["inj_org_amt_levels"] = samples[i - 1]["inj_org_amt_levels"] + [samples[i]["inj_org_amt_levels"]]
         samples[i]["inj_amt_levels"] = samples[i - 1]["inj_amt_levels"] + [samples[i]["inj_amt_levels"]]
+        samples[i]["amount_delta_levels"] = samples[i - 1]["amount_delta_levels"] + [samples[i]["amount_delta_levels"]]
         # samples[i]["inj_amt_levels_int"] = samples[i - 1]["inj_amt_levels_int"] + [samples[i]["inj_amt_levels_int"]]
         samples[i]["delta_abs_s"] = samples[i - 1]["delta_abs_s"] + [samples[i]["delta_abs_s"]]
         samples[i]["delta_rels"] = samples[i - 1]["delta_rels"] + [samples[i]["delta_rels"]]
         samples[i]["delta_signs"] = samples[i - 1]["delta_signs"] + [samples[i]["delta_signs"]]
         samples[i]["amount_conts"] = samples[i - 1]["amount_conts"] + [samples[i]["amount_conts"]]
+        samples[i]["amount_cont_levels"] = samples[i - 1]["amount_cont_levels"] + [samples[i]["amount_cont_levels"]]
         # samples[i]["lab_inj_flag_groups"] = samples[i - 1]["lab_inj_flag_groups"] + [samples[i]["lab_inj_flag_groups"]]
         # samples[i]["lab_inj_merged_list"] = samples[i - 1]["lab_inj_merged_list"] + [samples[i]["lab_inj_merged_list"]]
         # samples[i]["lab_inj_flag_merged_list"] = samples[i - 1]["lab_inj_flag_merged_list"] + [samples[i]["lab_inj_flag_merged_list"]]
@@ -458,7 +488,7 @@ def drug_recommendation_mimic3_fn_robust(patient: Patient):
 
         # 只保留25%的数据
         if len(labevents) > 0:
-            num_to_keep = max(1, int(len(labevents) * 0.25))
+            num_to_keep = max(1, int(len(labevents) * 0.5))
             labevents = random.sample(labevents, num_to_keep)
 
         labevents_sorted = sorted(labevents, key=lambda x: x[2])
@@ -479,7 +509,7 @@ def drug_recommendation_mimic3_fn_robust(patient: Patient):
 
         # 只保留25%的数据
         if len(inputevents) > 0:
-            num_to_keep = max(1, int(len(inputevents) * 0.25))
+            num_to_keep = max(1, int(len(inputevents) * 0.5))
             inputevents = random.sample(inputevents, num_to_keep)
 
         inputevents_sorted = sorted(inputevents, key=lambda x: x[2])
@@ -489,11 +519,14 @@ def drug_recommendation_mimic3_fn_robust(patient: Patient):
         # inj_time_groups = []
 
         originalamount_normalizeds = []
+        amount_normalizeds = []
         amount_delta_levels = [] # 离散等级 (相对差分箱)
         delta_abs_s = [] # 绝对差
         delta_rels = [] # 相对差
         delta_signs = [] # 符号特征 (-1, 0, 1)
         amount_conts = [] # 对值进行 log1p 变换
+
+        amount_cont_levels = [] # 对值进行 log1p 变换后的离散等级
 
         # amount_delta_levels_int = []
 
@@ -508,6 +541,12 @@ def drug_recommendation_mimic3_fn_robust(patient: Patient):
 
             originalamount_normalized_group = [event[9] for event in group_list]
             originalamount_normalizeds.append(originalamount_normalized_group)
+
+            amount_normalized_group = [event[10] for event in group_list]
+            amount_normalizeds.append(amount_normalized_group)
+
+            amount_cont_levels_group = [event[11] for event in group_list]
+            amount_cont_levels.append(amount_cont_levels_group)
 
             amount_delta_level = [event[4] for event in group_list]
             delta_abs = [event[5] for event in group_list]
@@ -545,6 +584,7 @@ def drug_recommendation_mimic3_fn_robust(patient: Patient):
                 "inj_amt": amount_groups,
                 "inj_org_amt": originalamount_groups,
                 "inj_org_amt_levels": originalamount_normalizeds,
+                "inj_amt_levels": amount_normalizeds,
                 "inj_item": inj_itemid_groups,
                 # "interpretation_flag": interpretation_groups,
                 # "ab_itemid": ab_itemid_groups,
@@ -553,12 +593,13 @@ def drug_recommendation_mimic3_fn_robust(patient: Patient):
                 "gender": patient.gender,  # 添加性别信息
                 "HADM_time":str(visit.HADM_time),
                 "patient.birth_datetime":birth_datetime,
-                "inj_amt_levels": amount_delta_levels,
+                "amount_delta_levels": amount_delta_levels,
                 # "inj_amt_levels_int": amount_delta_levels_int,
                 "delta_abs_s": delta_abs_s,
                 "delta_rels": delta_rels,
                 "delta_signs": delta_signs,
-                "amount_conts": amount_conts
+                "amount_conts": amount_conts,
+                "amount_cont_levels": amount_cont_levels
             }
         )
     if len(samples) < 1:
@@ -579,12 +620,14 @@ def drug_recommendation_mimic3_fn_robust(patient: Patient):
     samples[0]["gender"] = [samples[0]["gender"]]
     samples[0]["HADM_time"] = [samples[0]["HADM_time"]]
     samples[0]["inj_org_amt_levels"] = [samples[0]["inj_org_amt_levels"]]
+    samples[0]["amount_delta_levels"] = [samples[0]["amount_delta_levels"]]
     samples[0]["inj_amt_levels"] = [samples[0]["inj_amt_levels"]]
     # samples[0]["inj_amt_levels_int"] = [samples[0]["inj_amt_levels_int"]]
     samples[0]["delta_abs_s"] = [samples[0]["delta_abs_s"]]
     samples[0]["delta_rels"] = [samples[0]["delta_rels"]]
     samples[0]["delta_signs"] = [samples[0]["delta_signs"]]
     samples[0]["amount_conts"] = [samples[0]["amount_conts"]]
+    samples[0]["amount_cont_levels"] = [samples[0]["amount_cont_levels"]]
     # samples[0]["lab_inj_flag_groups"] = [samples[0]["lab_inj_flag_groups"]]
     # samples[0]["lab_inj_merged_list"] = [samples[0]["lab_inj_merged_list"]]
     # samples[0]["lab_inj_flag_merged_list"] = [samples[0]["lab_inj_flag_merged_list"]]
@@ -607,11 +650,13 @@ def drug_recommendation_mimic3_fn_robust(patient: Patient):
         samples[i]["HADM_time"] = samples[i - 1]["HADM_time"] + [samples[i]["HADM_time"]]
         samples[i]["inj_org_amt_levels"] = samples[i - 1]["inj_org_amt_levels"] + [samples[i]["inj_org_amt_levels"]]
         samples[i]["inj_amt_levels"] = samples[i - 1]["inj_amt_levels"] + [samples[i]["inj_amt_levels"]]
+        samples[i]["amount_delta_levels"] = samples[i - 1]["amount_delta_levels"] + [samples[i]["amount_delta_levels"]]
         # samples[i]["inj_amt_levels_int"] = samples[i - 1]["inj_amt_levels_int"] + [samples[i]["inj_amt_levels_int"]]
         samples[i]["delta_abs_s"] = samples[i - 1]["delta_abs_s"] + [samples[i]["delta_abs_s"]]
         samples[i]["delta_rels"] = samples[i - 1]["delta_rels"] + [samples[i]["delta_rels"]]
         samples[i]["delta_signs"] = samples[i - 1]["delta_signs"] + [samples[i]["delta_signs"]]
         samples[i]["amount_conts"] = samples[i - 1]["amount_conts"] + [samples[i]["amount_conts"]]
+        samples[i]["amount_cont_levels"] = samples[i - 1]["amount_cont_levels"] + [samples[i]["amount_cont_levels"]]
         # samples[i]["lab_inj_flag_groups"] = samples[i - 1]["lab_inj_flag_groups"] + [samples[i]["lab_inj_flag_groups"]]
         # samples[i]["lab_inj_merged_list"] = samples[i - 1]["lab_inj_merged_list"] + [samples[i]["lab_inj_merged_list"]]
         # samples[i]["lab_inj_flag_merged_list"] = samples[i - 1]["lab_inj_flag_merged_list"] + [samples[i]["lab_inj_flag_merged_list"]]

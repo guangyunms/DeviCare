@@ -25,7 +25,7 @@ def initialize_task(task_dataset, args):
     elif args.task == 'drug_rec_cmg':
         Tokenizers_visit_event = get_init_tokenizers(task_dataset, keys=['conditions', 'procedures', 'drugs_hist'])
         Tokenizers_monitor_event = get_init_tokenizers(task_dataset,
-                                                       keys=['lab_item', 'lab_flag', 'inj_item', 'inj_org_amt_levels'])
+                                                       keys=['lab_item', 'lab_flag', 'inj_item', 'inj_org_amt_levels', 'inj_amt_levels', 'amount_cont_levels', 'delta_signs', 'amount_delta_levels'])
         label_tokenizer = Tokenizer(tokens=task_dataset.get_all_tokens('drugs'))
         label_size = len(task_dataset.get_all_tokens('drugs'))
     else:

@@ -1,11 +1,83 @@
+import copy
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from typing import List, Tuple, Optional
 from pyhealth.tokenizer import Tokenizer
-# ----------------------------
-#  Helper utils (与你原来的一致)
-# ----------------------------
+
+def aggregate_tensors_moniter_event(tensors, device):
+    """
+    将多个张量聚合到最大长度
+    :param tensors: list of tensors
+    :return: 聚合后的张量, 每个batch的长度
+    """
+    max_len_moniter = max([x.size(1) for x in tensors])
+    max_len_event = max([x.size(2) for x in tensors])
+    padded_inputs = []
+    lengths = []
+
+    for x in tensors:
+        lengths.append(x.size(0))
+        padding_event = torch.zeros(x.size(0), x.size(1), max_len_event - x.size(2), x.size(3)).to(device)
+        padded_event = torch.cat((x, padding_event), dim=2)
+        padding_moniter = torch.zeros(padded_event.size(0), max_len_moniter - padded_event.size(1), padded_event.size(2), padded_event.size(3)).to(device)
+        padded_moniter = torch.cat((padded_event, padding_moniter), dim=1)
+        padded_inputs.append(padded_moniter)
+
+    aggregated_tensor = torch.cat(padded_inputs, dim=0)
+    return aggregated_tensor, lengths
+
+
+def aggregate_tensors_event(tensors, device):
+    """
+    将多个变长张量填充到相同长度，并拼接成一个大 Batch
+    :param tensors: list of [B_i, L_i, D] （每个张量有自己的 Batch 数和序列长度）
+    :return: 
+        aggregated: [总B, max_L, D] 
+        batch_sizes: list of B_i （用于还原时切分）
+        lengths: list of L_i （用于还原时截断）
+    """
+    max_len = max([x.size(1) for x in tensors])  # 找最大序列长度
+    batch_sizes = []
+    lengths = []
+    padded_list = []
+
+    for x in tensors:
+        B, L, D = x.shape
+        batch_sizes.append(B)
+        lengths.append(L)
+
+        if L < max_len:
+            # 在序列维度（dim=1）上补零，Batch 和 Dim 不变
+            padding = torch.zeros(B, max_len - L, D, device=device)
+            x_padded = torch.cat([x, padding], dim=1)
+        else:
+            x_padded = x
+        padded_list.append(x_padded)
+
+    aggregated = torch.cat(padded_list, dim=0)  # 沿 Batch 维度拼接
+    return aggregated, batch_sizes, lengths
+
+def reverse_aggregate(aggregated, batch_sizes, lengths):
+    """
+    将 Transformer 处理后的填充张量，还原成原始的变长列表
+    :param aggregated: [总B, max_L, D] (Transformer 输出)
+    :param batch_sizes: list of int (每个原始张量的Batch数)
+    :param lengths: list of int (每个原始张量的序列长度)
+    :return: list of [B_i, L_i, D] (还原后的变长张量列表)
+    """
+    result = []
+    idx = 0
+    for B, L in zip(batch_sizes, lengths):
+        # 1. 切出属于这个原始张量的 Batch 部分
+        batch_slice = aggregated[idx:idx + B]  # [B, max_L, D]
+        # 2. 截断掉填充的 Padding（还原为原始长度 L）
+        original = batch_slice[:, :L, :]       # [B, L, D]
+        result.append(original)
+        idx += B
+    return result
+
+
 def aggregate_tensors(tensors, device):
     max_len = max([x.size(1) for x in tensors])
     padded_inputs = []
@@ -38,6 +110,165 @@ def extract_and_transpose(tensor_list):
         processed_tensors.append(transposed_seq)
     return processed_tensors
 
+def perturb_delta_levels(data, mode):
+    """
+    递归遍历嵌套列表，将底层的 0,1,2,3 按实验要求替换
+    data: 可以是任意嵌套的 list，底层的元素是 int 或 str
+    mode: 'B', 'C', 'D' 或 None（原始）
+    """
+
+    if isinstance(data, list):
+        return [perturb_delta_levels(item, mode) for item in data]
+    
+    if isinstance(data, str):
+        if data.isdigit():
+            val = int(data)
+            is_str = True
+        else:
+            return data
+    elif isinstance(data, int):
+        val = data
+        is_str = False
+    else:
+        return data
+
+
+    if mode == 'B':          # 弱化偏差：0 -> 1
+        new_val = 1 if val == 0 else val
+    elif mode == 'C':        # 消除偏差：0,1 -> 2
+        new_val = 2 if val in [0, 1] else val
+    elif mode == 'D':        # 放大偏差：1 -> 0
+        new_val = 0 if val == 1 else val
+    else:                    # 原始基线，不动
+        new_val = val
+
+
+    return str(new_val) if is_str else new_val
+
+def perturb_delta_signs(data, mode):
+    """
+    递归遍历嵌套列表，将底层的 0,1,2,3 按实验要求替换
+    data: 可以是任意嵌套的 list，底层的元素是 int 或 str
+    mode: 'B', 'C', 'D' 或 None（原始）
+    """
+
+    if isinstance(data, list):
+        return [perturb_delta_signs(item, mode) for item in data]
+    
+
+    if isinstance(data, str):
+
+        if data.isdigit():
+            is_str = True
+        else:
+            return data
+    elif isinstance(data, int):
+        is_str = False
+    else:
+
+        return data
+    if mode == 'A':
+        new_val = 1
+    elif mode == 'B':
+        new_val = 2
+    elif mode == 'C':
+        new_val = 0
+
+
+    return str(new_val) if is_str else new_val
+
+def perturb_cont_level(data, mode):
+    """
+    递归遍历嵌套列表，将底层的 0,1,2,3 按实验要求替换
+    data: 可以是任意嵌套的 list，底层的元素是 int 或 str
+    mode: 'B', 'C', 'D' 或 None（原始）
+    """
+
+    if isinstance(data, list):
+        return [perturb_cont_level(item, mode) for item in data]
+    
+
+    if isinstance(data, str):
+
+        if data.isdigit():
+            is_str = True
+        else:
+            return data
+    elif isinstance(data, int):
+        is_str = False
+    else:
+
+        return data
+    if mode == 'A':
+        new_val = 9
+    elif mode == 'B':
+        new_val = 0
+
+
+    return str(new_val) if is_str else new_val
+
+class LinearAttentionPooling(nn.Module):
+    def __init__(self, dim=128):
+        super().__init__()
+
+        self.score_proj = nn.Linear(dim, 1, bias=True)
+        
+    def forward(self, x1, x2, x3_emb):
+
+        x_a = torch.mul(x1, x2)
+        x_b = torch.mul(x1, x3_emb)
+        x = x_a + x_b  # [B, T, N, D]
+
+        raw_scores = self.score_proj(x3_emb)  # [B, T, N, 1]
+
+        attn_weights = F.softmax(raw_scores, dim=2)  # [B, T, N, 1]
+
+        output = torch.sum(attn_weights * x, dim=2)  # [B, T, D]
+        
+        return output, attn_weights  # 返回权重方便你监控
+
+class DoseGuidedTransformerAggregation(nn.Module):
+    def __init__(self, embedding_dim=128, nhead=4, dim_feedforward=128, dropout=0.1):
+        super().__init__()
+
+        self.transformer_encoder = nn.TransformerEncoderLayer(
+            d_model=embedding_dim,
+            nhead=nhead,
+            dim_feedforward=dim_feedforward,
+            dropout=dropout,
+            batch_first=True 
+        )
+        
+
+        self.dose_score_proj = nn.Linear(embedding_dim, 1, bias=True)
+        
+        self.norm = nn.LayerNorm(embedding_dim)
+        
+    def forward(self, x1, x2, x3_emb):
+        """
+        x1: item_id 嵌入 [B, T, N, D]
+        x2: 特征A/B 嵌入 [B, T, N, D]
+        x3_emb: 剂量差异嵌入 [B, T, N, D]
+        """
+        B, T, N, D = x1.shape
+        
+        x_a = torch.mul(x1, x2)
+        x_b = torch.mul(x1, x3_emb)
+        x = x_a + x_b  # [B, T, N, D]
+        x_reshaped = x.view(B * T, N, D)
+        
+        x_enhanced = self.transformer_encoder(x_reshaped)  # [B*T, N, D]
+        
+        x_enhanced = x_enhanced.view(B, T, N, D)
+        raw_scores = self.dose_score_proj(x3_emb)  # [B, T, N, 1]
+        
+        attn_weights = F.softmax(raw_scores, dim=2)  # [B, T, N, 1]
+        weighted_x = attn_weights * x_enhanced  # [B, T, N, D]
+        
+        output = torch.sum(weighted_x, dim=2)  # [B, T, D]
+        
+        return output, attn_weights
+
 # ----------------------------
 #  因果模块：CausalGate, CausalEncoder, DeviationCorrectionLayer
 # ----------------------------
@@ -69,447 +300,53 @@ class CausalGate(nn.Module):
         gate = self.net(x)  # (B,1)
         return gate
 
-class CausalDeltaTransformer4DDynamic(nn.Module):
-    """
-    Transformer-based causal encoder with dynamic (per-batch) padding.
-    Now uses concat + fuse for event features and supports optional inj_item embedding.
-    """
-
-    def __init__(
-        self,
-        embedding_dim: int = 128,
-        num_delta_levels: int = 9,   # include padding index if you use padding_idx=0
-        inj_item_tokenizer: Optional[Tokenizer] = None,  # if provided, create inj_item embedding
-        device: str = "cpu",
-        dropout: float = 0.1,
-        nhead: int = 2,
-        event_transformer_layers: int = 2,
-        day_transformer_layers: int = 2,
-        visit_transformer_layers: int = 2,
-    ):
+class DeviationEffectRegulator(nn.Module):
+    def __init__(self, embedding_dim):
         super().__init__()
-        self.device = device
-        self.D = embedding_dim
-        self.use_inj = inj_item_tokenizer is not None
 
-        # continuous scalar projections
-        self.proj_amount = nn.Linear(1, self.D)
-        self.proj_rel = nn.Linear(1, self.D)
-        self.delta_emb_layer = nn.Linear(1, self.D, bias=False)
-
-        # categorical embeddings
-        self.delta_level_emb = nn.Embedding(num_delta_levels, self.D, padding_idx=0)
-        self.delta_sign_emb = nn.Embedding(3, self.D, padding_idx=0)  # map -1/0/1 -> 0/1/2 before passing
-
-        # inj_item embedding (optional)
-        # inj_item embedding
-        if inj_item_tokenizer is not None:
-            self.inj_item_emb = nn.Embedding(
-                inj_item_tokenizer.get_vocabulary_size(),
-                self.D,
-                padding_idx=inj_item_tokenizer.get_padding_index()
-            )
-            self.inj_item_tokenizer = inj_item_tokenizer
-        else:
-            self.inj_item_emb = None
-
-        # fuse MLP: concat all component embeddings then reduce to D
-        comp_cnt = 5 + (1 if self.use_inj else 0)   # amt_proj, rel_proj, lvl_emb, sign_emb, (optional inj_emb)
-        self.fuse = nn.Sequential(
-            nn.Linear(comp_cnt * self.D, self.D),
+        self.net = nn.Sequential(
+            nn.Linear(embedding_dim * 2, embedding_dim),
             nn.ReLU(),
-            nn.Dropout(dropout)
+            nn.Linear(embedding_dim, 1),
+            nn.Sigmoid()
         )
 
-        # transformer stacks (all expect d_model == self.D)
-        event_layer = nn.TransformerEncoderLayer(
-            d_model=self.D, nhead=nhead, dropout=dropout, batch_first=True, dim_feedforward=self.D * 2
+    def forward(self, base_repr, delta_repr):
+        x = torch.cat(
+            [base_repr, delta_repr],
+            dim=-1
         )
-        self.event_transformer = nn.TransformerEncoder(event_layer, num_layers=event_transformer_layers)
-
-        day_layer = nn.TransformerEncoderLayer(
-            d_model=self.D, nhead=nhead, dropout=dropout, batch_first=True, dim_feedforward=self.D * 2
-        )
-        self.day_transformer = nn.TransformerEncoder(day_layer, num_layers=day_transformer_layers)
-
-        visit_layer = nn.TransformerEncoderLayer(
-            d_model=self.D, nhead=nhead, dropout=dropout, batch_first=True, dim_feedforward=self.D * 2
-        )
-        self.visit_transformer = nn.TransformerEncoder(visit_layer, num_layers=visit_transformer_layers)
-
-        # small heads
-        self.event_attention = nn.Linear(self.D, 1)
-        self.fc_out = nn.Sequential(nn.Linear(self.D, self.D), nn.GELU(), nn.Dropout(dropout))
-
-    # ---------------- utilities ----------------
-    @staticmethod
-    def _pad_1d_list_of_lists(seqs: List[List[float]], pad_value: float = 0.0) -> Tuple[torch.Tensor, torch.Tensor]:
-        N = len(seqs)
-        L = max((len(s) for s in seqs), default=0)
-        if L == 0:
-            return torch.zeros((N, 0, 1)), torch.ones((N, 0), dtype=torch.bool)
-        out = torch.full((N, L, 1), fill_value=pad_value, dtype=torch.float)
-        mask = torch.ones((N, L), dtype=torch.bool)
-        for i, s in enumerate(seqs):
-            if len(s) == 0:
-                continue
-            arr = torch.tensor(s, dtype=torch.float).view(-1, 1)
-            out[i, :arr.size(0), 0] = arr[:, 0]
-            mask[i, :arr.size(0)] = False
-        return out, mask
-
-    @staticmethod
-    def _pad_1d_list_of_int_lists(seqs: List[List[int]], pad_value: int = 0) -> Tuple[torch.Tensor, torch.Tensor]:
-        N = len(seqs)
-        L = max((len(s) for s in seqs), default=0)
-        if L == 0:
-            return torch.zeros((N, 0), dtype=torch.long), torch.ones((N, 0), dtype=torch.bool)
-        out = torch.full((N, L), fill_value=pad_value, dtype=torch.long)
-        mask = torch.ones((N, L), dtype=torch.bool)
-        for i, s in enumerate(seqs):
-            if len(s) == 0:
-                continue
-            arr = torch.tensor(s, dtype=torch.long)
-            out[i, :arr.size(0)] = arr
-            mask[i, :arr.size(0)] = False
-        return out, mask
-
-    # ---------------- main forward ----------------
-    def forward(
-        self,
-        batch_amount_conts,
-        batch_delta_rels,
-        batch_delta_levels,
-        batch_delta_signs,
-        batch_inj_items: Optional[List] = None   # nested lists same shape as other inputs
-    ):
-        """
-        Inputs are nested lists: batch -> visits -> days -> events (scalars or ints).
-        batch_inj_items optional; when provided, elements should be integers or int-convertible IDs.
-        """
-        B = len(batch_amount_conts)
-
-        # ---------------- event-level flattening ----------------
-        event_seq_list = []
-        event_rel_list = []
-        event_lvl_list = []
-        event_sign_list = []
-        event_inj_list = []  # may contain None or empty lists if not provided
-        map_bvd = []
-
-        for b in range(B):
-            visits = batch_amount_conts[b]
-            rel_visits = batch_delta_rels[b]
-            lvl_visits = batch_delta_levels[b]
-            sign_visits = batch_delta_signs[b]
-            inj_visits = None
-            if batch_inj_items is not None:
-                inj_visits = batch_inj_items[b]
-
-            for v_idx in range(len(visits)):
-                days = visits[v_idx]
-                rel_days = rel_visits[v_idx] if v_idx < len(rel_visits) else [[] for _ in days]
-                lvl_days = lvl_visits[v_idx] if v_idx < len(lvl_visits) else [[] for _ in days]
-                sign_days = sign_visits[v_idx] if v_idx < len(sign_visits) else [[] for _ in days]
-                inj_days = inj_visits[v_idx] if (inj_visits is not None and v_idx < len(inj_visits)) else None
-
-                for d_idx in range(len(days)):
-                    evts = list(days[d_idx]) if d_idx < len(days) else []
-                    rels = list(rel_days[d_idx]) if d_idx < len(rel_days) else []
-                    lvls = [int(x) for x in lvl_days[d_idx]] if d_idx < len(lvl_days) else []
-                    signs = [int(x) + 1 for x in sign_days[d_idx]] if d_idx < len(sign_days) else []  # map -1/0/1 -> 0/1/2
-
-                    inj_evts = self.inj_item_tokenizer.convert_tokens_to_indices(inj_days[d_idx]) if self.inj_item_emb else []
-
-                    event_seq_list.append(evts)
-                    event_rel_list.append(rels)
-                    event_lvl_list.append(lvls)
-                    event_sign_list.append(signs)
-                    event_inj_list.append(inj_evts if inj_evts is not None else [])
-                    map_bvd.append((b, v_idx, d_idx))
-
-        N_event_units = len(event_seq_list)
-        if N_event_units == 0:
-            causal_emb_zero = torch.zeros((B, self.D), device=self.device)
-            return causal_emb_zero, causal_emb_zero, {'mean_delta_rel': torch.zeros(B, device=self.device)}
-
-        # ---------------- pad event-level ----------------
-        evt_vals_tensor, evt_mask = self._pad_1d_list_of_lists(event_seq_list)
-        rel_vals_tensor, rel_mask = self._pad_1d_list_of_lists(event_rel_list)
-        lvl_tensor, lvl_mask = self._pad_1d_list_of_int_lists(event_lvl_list)
-        sign_tensor, sign_mask = self._pad_1d_list_of_int_lists(event_sign_list)
-
-        # inj items pad (int) if we have embedding available and data provided
-        if self.use_inj:
-            inj_tensor, inj_mask = self._pad_1d_list_of_int_lists(event_inj_list)
-        else:
-            inj_tensor, inj_mask = None, None
-
-        # move to device
-        evt_vals_tensor = evt_vals_tensor.to(self.device)    # (N, L, 1)
-        rel_vals_tensor = rel_vals_tensor.to(self.device)
-        lvl_tensor = lvl_tensor.to(self.device)
-        sign_tensor = sign_tensor.to(self.device)
-        evt_mask = evt_mask.to(self.device)
-
-        if self.use_inj and inj_tensor is not None:
-            inj_tensor = inj_tensor.to(self.device)
-            inj_mask = inj_mask.to(self.device)
-
-        # event continuous projections
-
-
-        amt_proj = self.proj_amount(evt_vals_tensor)  # (N, L, D)
-        rel_proj = self.proj_rel(rel_vals_tensor)     # (N, L, D)
-
-        # discrete embeddings
-        lvl_emb = self.delta_level_emb(lvl_tensor)    # (N, L, D)
-        sign_emb = self.delta_sign_emb(sign_tensor)   # (N, L, D)
-
-        # optional inj embedding
-        if self.use_inj and inj_tensor is not None:
-            inj_emb = self.inj_item_emb(inj_tensor)  # (N, L, D)
-        else:
-            inj_emb = None
-
-        delta_indicator = (rel_vals_tensor.abs() > 1e-8).float()  # (N, L, 1)
-
-        # 2. map to embedding dimension
-        delta_emb_f = self.delta_emb_layer(delta_indicator)  # (N, L, D)
-
-        # after computing amt_proj, rel_proj, lvl_emb, sign_emb (factual)
-        # amt_mean_f = amt_proj.mean().item()
-        # rel_mean_f = rel_proj.mean().item()
-        # lvl_mean_f = lvl_emb.mean().item()
-        # sign_mean_f = sign_emb.mean().item()
-
-        # ---------------- concat + fuse ----------------
-        to_cat = [amt_proj, rel_proj, lvl_emb, sign_emb, delta_emb_f]
-        if inj_emb is not None:
-            to_cat.append(inj_emb)
-        concat = torch.cat(to_cat, dim=-1)  # (N, L, comp_cnt*D)
-        # project back to D
-        event_feat = self.fuse(concat)      # (N, L, D)
-
-        # ---------------- event transformer ----------------
-        # key_padding_mask expects True for positions that are padded
-        key_padding_mask_event = evt_mask  # (N, L)
-        # protect softmax by using a large negative where pad is True
-        event_out = self.event_transformer(event_feat, src_key_padding_mask=key_padding_mask_event)  # (N, L, D)
-
-        # event -> day pooling via attention
-        attn_scores = self.event_attention(event_out).squeeze(-1)  # (N, L)
-        # mask padded positions
-        attn_scores = attn_scores.masked_fill(key_padding_mask_event, float(-1e9))
-        attn_weights = F.softmax(attn_scores, dim=-1)  # (N, L)
-        day_repr_flat = torch.matmul(attn_weights.unsqueeze(1), event_out).squeeze(1)  # (N, D)
-
-        # ---------------- day->visit aggregation ----------------
-        per_bv_days = {}
-        for idx, (b, v, d) in enumerate(map_bvd):
-            per_bv_days.setdefault((b, v), []).append(idx)
-
-        bv_keys = sorted(per_bv_days.keys(), key=lambda x: (x[0], x[1]))
-        # build day sequences for each (b,v)
-        day_seq_bv = [torch.stack([day_repr_flat[j] for j in per_bv_days[key]], dim=0) for key in bv_keys]
-
-        num_bv = len(day_seq_bv)
-        max_days_in_batch = max((seq.size(0) for seq in day_seq_bv), default=0)
-        day_padded = torch.zeros((num_bv, max_days_in_batch, self.D), device=self.device)
-        day_mask = torch.ones((num_bv, max_days_in_batch), dtype=torch.bool, device=self.device)
-        for i, seq in enumerate(day_seq_bv):
-            L = seq.size(0)
-            day_padded[i, :L, :] = seq
-            day_mask[i, :L] = False
-
-        day_out = self.day_transformer(day_padded, src_key_padding_mask=day_mask)
-        day_mask_inv = ~day_mask
-        denom = day_mask_inv.sum(dim=1).unsqueeze(-1).clamp(min=1).float()
-        visit_repr_flat = (day_out * day_mask_inv.unsqueeze(-1)).sum(dim=1) / denom
-
-        # rebuild per patient visits
-        per_b_visits = {}
-        for i, key in enumerate(bv_keys):
-            b, v = key
-            per_b_visits.setdefault(b, []).append((v, i))
-
-        visit_seq_per_patient = []
-        for b in range(B):
-            visits_for_b = per_b_visits.get(b, [])
-            if len(visits_for_b) == 0:
-                visit_seq_per_patient.append([])
-            else:
-                visits_for_b.sort(key=lambda x: x[0])
-                vecs = [visit_repr_flat[idx] for (_, idx) in visits_for_b]
-                visit_seq_per_patient.append(torch.stack(vecs, dim=0))
-
-        max_visits_in_batch = max((seq.size(0) if len(seq) > 0 else 0 for seq in visit_seq_per_patient), default=0)
-        visit_padded = torch.zeros((B, max_visits_in_batch, self.D), device=self.device)
-        visit_mask = torch.ones((B, max_visits_in_batch), dtype=torch.bool, device=self.device)
-        for b in range(B):
-            seq = visit_seq_per_patient[b]
-            if len(seq) == 0:
-                continue
-            L = seq.size(0)
-            visit_padded[b, :L, :] = seq
-            visit_mask[b, :L] = False
-
-        visit_out = self.visit_transformer(visit_padded, src_key_padding_mask=visit_mask)
-        valid_visit_mask = ~visit_mask
-        denom_v = valid_visit_mask.sum(dim=1).unsqueeze(-1).clamp(min=1).float()
-        patient_repr = (visit_out * valid_visit_mask.unsqueeze(-1)).sum(dim=1) / denom_v
-        causal_emb_factual = self.fc_out(patient_repr)
-
-        # 在 factual 路径末尾（patient_repr 计算完之后）
-        # print("DEBUG factual patient_repr mean/std:", patient_repr.mean().item(), patient_repr.std().item())
-        # print("DEBUG factual patient_repr min/max:", patient_repr.min().item(), patient_repr.max().item())
-        # # 也检查 event-level inputs
-        # print("DEBUG evt_vals_tensor sample:", evt_vals_tensor.view(-1)[:10].cpu().numpy())
-        # print("DEBUG rel_vals_tensor sample:", rel_vals_tensor.view(-1)[:10].cpu().numpy())
-        # print("DEBUG lvl_tensor unique (sample):", torch.unique(lvl_tensor).cpu().numpy())
-        # print("DEBUG sign_tensor unique (sample):", torch.unique(sign_tensor).cpu().numpy())
-
-        
-        # ---------------- COUNTERFACTUAL path (neutralize deltas, keep inj ids) ----------------
-        # zero continuous / zero rel / neutral level / neutral sign
-        zero_evt_vals = torch.zeros_like(evt_vals_tensor)
-        zero_rel_vals = torch.zeros_like(rel_vals_tensor)
-        neutral_level = (self.delta_level_emb.num_embeddings - 1) // 2
-        lvl_cf_tensor = torch.full_like(lvl_tensor, fill_value=neutral_level)
-        sign_cf_tensor = torch.full_like(sign_tensor, fill_value=1)  # mapped 1 => original sign 0
-
-        amt_proj_cf = self.proj_amount(zero_evt_vals)
-        rel_proj_cf = self.proj_rel(zero_rel_vals)
-        lvl_emb_cf = self.delta_level_emb(lvl_cf_tensor)
-        sign_emb_cf = self.delta_sign_emb(sign_cf_tensor)
-
-        # after computing amt_proj_cf, rel_proj_cf, lvl_emb_cf, sign_emb_cf (cf)
-        # amt_mean_cf = amt_proj_cf.mean().item()
-        # rel_mean_cf = rel_proj_cf.mean().item()
-        # lvl_mean_cf = lvl_emb_cf.mean().item()
-        # sign_mean_cf = sign_emb_cf.mean().item()
-
-        # print("COMPONENT means (factual vs cf): amt, rel, lvl, sign")
-        # print(amt_mean_f, amt_mean_cf, rel_mean_f, rel_mean_cf, lvl_mean_f, lvl_mean_cf, sign_mean_f, sign_mean_cf)
-
-        if self.use_inj and inj_tensor is not None:
-            inj_emb_cf = self.inj_item_emb(inj_tensor)
-        else:
-            inj_emb_cf = None
-        
-        delta_indicator_cf = torch.zeros_like(rel_vals_tensor)  # (N, L, 1)
-        delta_emb_cf = self.delta_emb_layer(delta_indicator_cf)       # (N, L, D)
-
-        to_cat_cf = [amt_proj_cf, rel_proj_cf, lvl_emb_cf, sign_emb_cf, delta_emb_cf]
-
-        # to_cat_cf = [amt_proj_cf, rel_proj_cf, lvl_emb_cf, sign_emb_cf]
-        if inj_emb_cf is not None:
-            to_cat_cf.append(inj_emb_cf)
-        concat_cf = torch.cat(to_cat_cf, dim=-1)
-        event_feat_cf = self.fuse(concat_cf)
-
-        # event_feat_diff_mean = (event_feat - event_feat_cf).abs().mean().item()
-        # print("event_feat mean absolute diff:", event_feat_diff_mean)
-
-        event_out_cf = self.event_transformer(event_feat_cf, src_key_padding_mask=key_padding_mask_event)
-        attn_scores_cf = self.event_attention(event_out_cf).squeeze(-1)
-        attn_scores_cf = attn_scores_cf.masked_fill(key_padding_mask_event, float(-1e9))
-        attn_weights_cf = F.softmax(attn_scores_cf, dim=-1)
-        day_repr_flat_cf = torch.matmul(attn_weights_cf.unsqueeze(1), event_out_cf).squeeze(1)
-
-        # day->visit->patient (cf) reusing per_bv_days / bv_keys maps
-        day_seq_bv_cf = [torch.stack([day_repr_flat_cf[j] for j in per_bv_days[key]], dim=0) for key in bv_keys]
-        day_padded_cf = torch.zeros((num_bv, max_days_in_batch, self.D), device=self.device)
-        day_mask_cf = torch.ones((num_bv, max_days_in_batch), dtype=torch.bool, device=self.device)
-        for i, seq in enumerate(day_seq_bv_cf):
-            L = seq.size(0)
-            day_padded_cf[i, :L, :] = seq
-            day_mask_cf[i, :L] = False
-
-        day_out_cf = self.day_transformer(day_padded_cf, src_key_padding_mask=day_mask_cf)
-        day_mask_inv_cf = ~day_mask_cf
-        denom_cf = day_mask_inv_cf.sum(dim=1).unsqueeze(-1).clamp(min=1).float()
-        visit_repr_flat_cf = (day_out_cf * day_mask_inv_cf.unsqueeze(-1)).sum(dim=1) / denom_cf
-
-        visit_seq_per_patient_cf = []
-        for b in range(B):
-            visits_for_b = per_b_visits.get(b, [])
-            if len(visits_for_b) == 0:
-                visit_seq_per_patient_cf.append([])
-            else:
-                visits_for_b.sort(key=lambda x: x[0])
-                vecs = [visit_repr_flat_cf[idx] for (_, idx) in visits_for_b]
-                visit_seq_per_patient_cf.append(torch.stack(vecs, dim=0))
-
-        visit_padded_cf = torch.zeros((B, max_visits_in_batch, self.D), device=self.device)
-        visit_mask_cf = torch.ones((B, max_visits_in_batch), dtype=torch.bool, device=self.device)
-        for b in range(B):
-            seq = visit_seq_per_patient_cf[b]
-            if len(seq) == 0:
-                continue
-            L = seq.size(0)
-            visit_padded_cf[b, :L, :] = seq
-            visit_mask_cf[b, :L] = False
-
-        visit_out_cf = self.visit_transformer(visit_padded_cf, src_key_padding_mask=visit_mask_cf)
-        valid_visit_mask_cf = ~visit_mask_cf
-        denom_v_cf = valid_visit_mask_cf.sum(dim=1).unsqueeze(-1).clamp(min=1).float()
-        patient_repr_cf = (visit_out_cf * valid_visit_mask_cf.unsqueeze(-1)).sum(dim=1) / denom_v_cf
-
-        # print("patient_repr factual mean/std/min/max:", patient_repr.mean().item(), patient_repr.std().item(), patient_repr.min().item(), patient_repr.max().item())
-        # print("patient_repr cf      mean/std/min/max:", patient_repr_cf.mean().item(), patient_repr_cf.std().item(), patient_repr_cf.min().item(), patient_repr_cf.max().item())
-        # print("patient_repr abs mean diff:", (patient_repr - patient_repr_cf).abs().mean().item())
-
-        causal_emb_cf = self.fc_out(patient_repr_cf)
-
-        # print("DEBUG cf patient_repr mean/std:", patient_repr_cf.mean().item(), patient_repr_cf.std().item())
-        # print("DEBUG cf patient_repr min/max:", patient_repr_cf.min().item(), patient_repr_cf.max().item())
-        # print("DEBUG lvl_cf_tensor unique:", torch.unique(lvl_cf_tensor).cpu().numpy())
-        # print("DEBUG sign_cf_tensor unique:", torch.unique(sign_cf_tensor).cpu().numpy())
-
-
-        # aux stats
-        mean_delta_rel = []
-        for b in range(B):
-            vals = []
-            for v in batch_delta_rels[b]:
-                for d in v:
-                    vals += list(d)
-            mean_delta_rel.append(float(sum(vals)) / max(1.0, len(vals)) if len(vals) > 0 else 0.0)
-        mean_delta_rel = torch.tensor(mean_delta_rel, device=self.device, dtype=torch.float)
-        aux = {'mean_delta_rel': mean_delta_rel}
-
-        # print("patient_repr diff:", (patient_repr - patient_repr_cf).abs().mean().item())
-        # print("causal_emb diff:", (causal_emb_factual - causal_emb_cf).abs().mean().item())
-        # print(f"{(causal_emb_factual - causal_emb_cf).abs().mean():.10f}")
-
-        return causal_emb_factual, causal_emb_cf, aux
-
+        return self.net(x)
 
 
 class DeviationCorrectionLayer(nn.Module):
-    """
-    将 causal_emb 投影到 label_size，并乘以可学习缩放 alpha 做 logits 校正
-    """
-    def __init__(self, embedding_dim, label_size, dropout=0.1):
+    def __init__(self, embedding_dim, label_size):
         super().__init__()
-        self.proj = nn.Linear(embedding_dim, label_size)
-        self.alpha = nn.Parameter(torch.zeros(label_size))  # 初始化为 0，保证初期不改变 logits
-        self.dropout = nn.Dropout(dropout)
+
+        self.proj = nn.Linear(
+            embedding_dim,
+            label_size
+        )
+
+        self.alpha = nn.Parameter(
+            torch.tensor(1.0)
+        )
 
     def forward(self, logits, causal_emb):
-        """
-        logits: (B, label_size)
-        causal_emb: (B, D)
-        """
-        bias = self.proj(self.dropout(causal_emb))  # (B, label_size)
-        scaled = bias * (self.alpha.unsqueeze(0))   # (B, label_size)
-        corrected = logits + scaled
+
+        bias = self.proj(causal_emb)
+
+        # normalize correction magnitude
+        bias = bias / (
+            bias.detach().abs().mean(dim=-1, keepdim=True) + 1e-6
+        )
+
+        correction = self.alpha * bias
+
+        corrected = logits + correction
+
         return corrected
 
-# ----------------------------
-#  修改后的 Base2_1，集成上面模块
-# ----------------------------
 class DeviCare(nn.Module):
     def __init__(
             self,
@@ -531,8 +368,6 @@ class DeviCare(nn.Module):
         self.feature_visit_evnet_keys = list(Tokenizers_visit_event.keys())
         self.feature_monitor_event_keys = list(Tokenizers_monitor_event.keys())
         self.dropout = nn.Dropout(p=dropout)
-
-        self.num_inj_items = len(Tokenizers_monitor_event['inj_item'].vocabulary)
 
         self.device = device
 
@@ -567,65 +402,61 @@ class DeviCare(nn.Module):
         for feature_key in self.feature_monitor_event_keys:
             self.monitor_gru[feature_key] = nn.GRU(self.embedding_dim, self.embedding_dim, batch_first=True)
 
-        # self.event_fuse = nn.ModuleDict()
-        # self.event_attn = nn.ModuleDict()
+        item_num = 10
 
-        # for feature_key1, _ in list(zip(*[iter(self.feature_monitor_event_keys)] * 2)):
-        #     self.event_fuse[feature_key1] = nn.Linear(self.embedding_dim * 2, self.embedding_dim)
-        #     self.event_attn[feature_key1] = nn.Linear(self.embedding_dim, 1)
-
-        self.fc_age = nn.Linear(1, self.embedding_dim)
-        self.fc_weight = nn.Linear(1, self.embedding_dim)
-
-        # compute item_num as before (monitor keys half are value keys)
-        item_num = int(len(self.feature_monitor_event_keys) / 2) + 3
-
-        # The original patient MLP (we will append causal_emb to patient_emb_list before this fc)
-        self.fc_patient = nn.Sequential(
+        self.fc_patient_a = nn.Sequential(
             nn.ReLU(),
-            nn.Linear(item_num * self.embedding_dim + self.embedding_dim, output_size)  # note + causal_emb dim
+            nn.Linear(item_num * self.embedding_dim, output_size)
         )
-
-        # self.proj_for_gate_layers = nn.Sequential(
-        #     nn.Linear(self.embedding_dim * 5, self.embedding_dim),
-        #     nn.ReLU()
-        # )
 
         self.proj_for_gate_layers = nn.Linear(self.embedding_dim * 5, self.embedding_dim)
+        self.effect_regulator = DeviationEffectRegulator(embedding_dim=self.embedding_dim)
+        self.deviation_correction = DeviationCorrectionLayer(self.embedding_dim, output_size)
+        
 
-        # ----- 新增：因果模块 -----
-        self.causal_encoder = CausalDeltaTransformer4DDynamic(
-            embedding_dim=self.embedding_dim,
-            num_delta_levels=num_delta_levels,
-            inj_item_tokenizer=self.monitor_event_token['inj_item'],
-            device=self.device,
-            dropout=dropout,
-            nhead=trans_num_heads,
-            event_transformer_layers=trans_num_layers,
-            day_transformer_layers=trans_num_layers,
-            visit_transformer_layers=trans_num_layers
-        )
-        # the gate uses visit-level representation from existing patient_emb_list -- for simplicity we compute gate using pooled patient_emb
-        self.causal_gate = CausalGate(input_dim=self.embedding_dim, hidden_dim=self.embedding_dim)
-        self.deviation_correction = DeviationCorrectionLayer(self.embedding_dim, output_size, dropout=dropout)
-        # --------------------------
+        self.aggregation = DoseGuidedTransformerAggregation(embedding_dim=self.embedding_dim, nhead=trans_num_heads, dim_feedforward=self.embedding_dim, dropout=dropout)
 
-    # 你原来的 nested->tensor utilities 保留在 encoder 中；这里我们主要负责拼接和调用
-    def forward(self, batch_data, return_aux=False):
-        """
-        batch_data: dict with keys (as you specified)
-        returns: corrected_logits (B, label_size)
-                 if return_aux: also return aux dict with causal_loss, gate_mean, causal_embs
-        """
+    def _encode_feature(self, data, key, max_length=(400, 1024)):
+        """将原始数据编码为Tensor，消除重复的batch_encode_3d调用"""
+        encoded = self.monitor_event_token[key].batch_encode_3d(data, max_length=max_length)
+        return torch.tensor(encoded, dtype=torch.long, device=self.device)
+
+
+    def _prepare_patient_inputs(self, batch_data, patient, fk1, fk2, fk3, is_counterfactual):
+
+        x1_data = batch_data[fk1][patient]
+        x2_data = batch_data[fk2][patient]
+        x3_data = batch_data[fk3][patient]
+
+
+        if is_counterfactual:
+            # 剂量等级替换为原始剂量
+            if fk2 == 'inj_amt_levels':
+                x2_data = batch_data['inj_org_amt_levels'][patient]
+            
+            # 方向符号扰动
+            if fk2 == 'delta_signs':
+                x2_data = perturb_delta_signs(x2_data, mode='A')
+            
+            if fk3 == 'amount_delta_levels':
+                x3_data = perturb_delta_levels(x3_data, mode='C')
+
+        # 4. 统一编码为Tensor
+        x1 = self._encode_feature(x1_data, fk1)
+        x2 = self._encode_feature(x2_data, fk2)
+        x3 = self._encode_feature(x3_data, fk3)
+
+        return x1, x2, x3
+
+
+
+    def forward(self, batch_data):
+
         batch_size = len(batch_data['visit_id'])
         patient_emb_list = []
 
-        # ----------------------------
-        #  处理 monitor (lab, inj) 部分（基本沿用你原来的流程）
-        # ----------------------------
-        # feature_paris logic: your code groups monitor keys in pairs (lab item & lab flag / inj_item & inj_amt)
         feature_paris = list(zip(*[iter(self.feature_monitor_event_keys)] * 2))
-        for feature_key1, feature_key2 in feature_paris:
+        for feature_key1, feature_key2 in feature_paris[:2]:
             monitor_emb_list = []
             for patient in range(batch_size):
                 x1 = self.monitor_event_token[feature_key1].batch_encode_3d(
@@ -640,13 +471,6 @@ class DeviCare(nn.Module):
                 x1 = self.dropout(self.embeddings[feature_key1](x1))
                 x2 = self.dropout(self.embeddings[feature_key2](x2))
 
-                # x = torch.cat([x1, x2], dim=-1)
-                # x = self.event_fuse[feature_key1](x)
-
-                # score = self.event_attn[feature_key1](x)              # (V, D, E, 1)
-                # weight = torch.softmax(score, dim=2)    # event dim
-                # x = (weight * x).sum(dim=2)             # (V, D, D)
-
                 x = torch.mul(x1, x2)
                 x = torch.sum(x, dim=2)
                 monitor_emb_list.append(x)
@@ -660,9 +484,6 @@ class DeviCare(nn.Module):
             output, hidden = self.visit_gru[feature_key1](aggregated_visit_tensor)
             patient_emb_list.append(hidden.squeeze(dim=0))
 
-        # ----------------------------
-        #  处理 visit-level categorical keys (conditions, procedures, drugs_hist)
-        # ----------------------------
         for feature_key in self.feature_visit_evnet_keys:
             x = self.visit_event_token[feature_key].batch_encode_3d(
                 batch_data[feature_key]
@@ -673,72 +494,55 @@ class DeviCare(nn.Module):
             output, hidden = self.visit_gru[feature_key](x)
             patient_emb_list.append(hidden.squeeze(dim=0))
 
-        # ----------------------------
-        #  将已有 patient_emb_list 拼接成一个 pooled patient representation
-        # ----------------------------
-        # patient_emb_list elements are (B, D)
-        patient_emb = torch.cat(patient_emb_list, dim=-1)  # (B, num_parts*D)
-        # 为 gate 取一个 visit-level baseline向量：对 patient_emb 做一个投影到 embedding_dim
-        # 先将 patient_emb 映射到 embedding_dim 以便与 causal_emb 对齐（供 gate 使用）
-        # proj_for_gate = nn.Linear(patient_emb.size(-1), self.embedding_dim).to(self.device)
-        # visit_level_repr = F.relu(proj_for_gate(patient_emb))  # (B, embedding_dim)
+        add_keys = [('inj_item', 'inj_amt_levels', 'amount_cont_levels'), ('inj_item', 'delta_signs', 'amount_delta_levels')]
 
-        visit_level_repr = F.relu(self.proj_for_gate_layers(patient_emb))
+        for status in ['factual', 'counterfactual']:
+            is_counterfactual = (status == 'counterfactual')
+            for feature_key1, feature_key2, feature_key3 in add_keys:
+                monitor_emb_list = []
+                for patient in range(batch_size):
 
-        # ----------------------------
-        #  因果编码（factual 与 counterfactual） -> causal_emb_factual, causal_emb_cf
-        # ----------------------------
+                    x1, x2, x3 = self._prepare_patient_inputs(
+                        batch_data, patient, feature_key1, feature_key2, feature_key3, is_counterfactual
+                    )
 
-        causal_emb_factual, causal_emb_cf, aux_stats = self.causal_encoder(
-            batch_data.get('amount_conts', [[]]*batch_size),
-            batch_data.get('delta_rels', [[]]*batch_size),
-            batch_data.get('inj_amt_levels', [[]]*batch_size),
-            batch_data.get('delta_signs', [[]]*batch_size),
-            batch_data.get('inj_item', [[]]*batch_size)
-        )  # both (B, D)
+                    x1 = self.dropout(self.embeddings[feature_key1](x1))
+                    x2 = self.dropout(self.embeddings[feature_key2](x2))
+                    x3 = self.dropout(self.embeddings[feature_key3](x3))
 
-        # ----------------------------
-        #  因果门控：以 visit_level_repr 与 mean_delta_rel 产生 gate
-        # ----------------------------
-        # aux_stats['mean_delta_rel'] shape (B,) -> convert to (B,1)
-        delta_stat = aux_stats['mean_delta_rel'].unsqueeze(-1)  # (B,1)
-        gate = self.causal_gate(visit_level_repr, delta_stat)  # (B,1), scalar in 0..1 per patient
+                    x, attn_weights = self.aggregation(x1, x2, x3)
 
-        # 将 causal_emb_factual append 到 patient_emb_list（作为额外表示）
-        # 我们还可以按 gate 调制 causal_emb_factual：causal_emb_effect = gate * causal_emb_factual
-        causal_effect_emb = causal_emb_factual * gate  # broadcasting (B,D)
-        patient_emb_list.append(causal_effect_emb)
+                    monitor_emb_list.append(x)
+                aggregated_monitor_tensor, lengths = aggregate_tensors(monitor_emb_list, self.device)
 
-        # 再拼一次最终 patient_emb（包含 causal）
+                output, hidden = self.monitor_gru[feature_key3](aggregated_monitor_tensor)
+                max_len = max([x.size(1) for x in monitor_emb_list])
+                split_outputs = split_tensor(output, lengths, max_len)
+                visit_emb_list = extract_and_transpose(split_outputs)
+                aggregated_visit_tensor, lengths = aggregate_tensors(visit_emb_list, self.device)
+                output, hidden = self.visit_gru[feature_key3](aggregated_visit_tensor)
+                patient_emb_list.append(hidden.squeeze(dim=0))
+
+
+        base_emb_list = patient_emb_list[:5]
+
+        dosage_emb_list = patient_emb_list[5:]
+
+        patient_emb = torch.cat(base_emb_list, dim=-1)  # (B, num_parts*D)
+        
+
+        base_level_repr = F.relu(self.proj_for_gate_layers(patient_emb))
+
+        delta_repr = dosage_emb_list[0] + dosage_emb_list[1] - dosage_emb_list[2] - dosage_emb_list[3]
+        gate = self.effect_regulator(base_level_repr, delta_repr)
+
+        dosage_effect_emb = gate * (dosage_emb_list[0] + dosage_emb_list[1])
+        patient_emb_list.append(dosage_effect_emb)
         final_patient_emb = torch.cat(patient_emb_list, dim=-1)  # (B, big_dim + D)
-        logits = self.fc_patient(final_patient_emb)  # (B, label_size)  # 注意 fc_patient 构造时已包含 causal dim
+        logits = self.fc_patient_a(final_patient_emb)  # (B, label_size)
 
-        # ----------------------------
-        #  偏差矫正（在 logits 上微调）
-        # ----------------------------
-        corrected_logits = self.deviation_correction(logits, causal_emb_factual)
 
-        # ----------------------------
-        #  计算因果一致性损失（causal consistency loss）
-        #  使得当 delta --> 0 时 factual 与 counterfactual 接近；
-        #  当 delta 很大时，允许差距大。用 gate 作为加权项
-        #  loss_c = mean( gate * ||causal_factual - causal_cf||^2 )
-        # ----------------------------
-        gate_detached = gate.detach().squeeze(-1)
+        corrected_logits = self.deviation_correction(logits, dosage_effect_emb)
 
-        diff = (causal_emb_factual - causal_emb_cf).pow(2).mean(dim=-1) # (B,)
-        causal_consistency_loss = (gate_detached * diff).mean()  # scalar
-
-        aux = {
-            'causal_consistency_loss': causal_consistency_loss,
-            'gate_mean': gate.mean().item(),
-            'causal_emb_factual': causal_emb_factual.detach(),
-            'causal_emb_cf': causal_emb_cf.detach(),
-            'mean_delta_rel': aux_stats['mean_delta_rel'].detach()
-        }
-
-        if return_aux:
-            return corrected_logits, aux
-        else:
-            return corrected_logits
+        return corrected_logits
 

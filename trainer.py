@@ -25,7 +25,7 @@ def training(data_loader, model, label_tokenizer, optimizer, label_name, log_out
             # 开始检测是否有nan，会显著的增加运行时间
             # with autograd.detect_anomaly():
             try:
-                out, aux = model(data, return_aux=True)
+                out, aux = model(data)
                 # out = model(data)
 
                 # if torch.isnan(out).any() or torch.isinf(out).any():

@@ -415,29 +415,60 @@ class MIMIC4Dataset(BaseEHRDataset):
 
         # Normalize and categorize the ORIGINALAMOUNT for each ITEMID
         scaler = MinMaxScaler()
-        normalization_results = []
+        org_normalization_results = []
 
         for itemid, group in tqdm(df.groupby('itemid'), desc="Processing itemid"):
             if len(group) > 0:
                 amounts = group['originalamount'].values.reshape(-1, 1)
                 normalized = scaler.fit_transform(amounts).flatten()
                 binned = np.digitize(normalized, np.linspace(0, 1, 11)) - 1  # 分为10个等级
-                normalization_results.append(pd.DataFrame({
+                org_normalization_results.append(pd.DataFrame({
                     'index': group.index,
                     'originalamount_normalized': binned
                 }))
 
         # Concatenate normalization results and merge back to the original dataframe
+        org_norm_df = pd.concat(org_normalization_results).set_index('index')
+        df['originalamount_normalized'] = org_norm_df['originalamount_normalized'].astype(str)
+
+        normalization_results = []
+
+        for itemid, group in tqdm(df.groupby('itemid'), desc="Processing itemid"):
+            if len(group) > 0:
+                amounts = group['amount'].values.reshape(-1, 1)
+                normalized = scaler.fit_transform(amounts).flatten()
+                binned = np.digitize(normalized, np.linspace(0, 1, 11)) - 1  # 分为10个等级
+                normalization_results.append(pd.DataFrame({
+                    'index': group.index,
+                    'amount_normalized': binned
+                }))
+
+        # Concatenate normalization results and merge back to the original dataframe
         norm_df = pd.concat(normalization_results).set_index('index')
-        df['originalamount_normalized'] = norm_df['originalamount_normalized'].astype(str)
+        df['amount_normalized'] = norm_df['amount_normalized'].astype(str)
+
+        
 
         # ========== Step 3: 构造扩展剂量特征 ==========
-        eps = 1e-6
+        eps = 1e-8
 
         df["amount"] = np.where(df["amount"] < 0, 0, df["amount"])
 
         # 1. 对值进行 log1p 变换
         df["amount_cont"] = np.log1p(df["amount"] + eps)
+
+        amount_cont_levels = []
+        for itemid, group in tqdm(df.groupby("itemid"), desc="Normalizing amount_cont per ITEMID"):
+            if len(group) > 0:
+                amounts = group["amount_cont"].values.reshape(-1, 1)
+                normalized = scaler.fit_transform(amounts).flatten()
+                binned = np.digitize(normalized, np.linspace(0, 1, 11)) - 1  # 0-9
+                amount_cont_levels.append(pd.DataFrame({
+                    "index": group.index,
+                    "amount_cont_level": binned.astype(str)
+                }))
+        amount_cont_level_df = pd.concat(amount_cont_levels).set_index("index")
+        df["amount_cont_level"] = amount_cont_level_df["amount_cont_level"].astype(str)
 
         # 2. 绝对差
         df["delta_abs"] = df["amount"] - df["originalamount"]
@@ -446,13 +477,18 @@ class MIMIC4Dataset(BaseEHRDataset):
         df["delta_rel"] = df["delta_abs"] / (df["originalamount"] + eps)
         df["delta_rel"] = df["delta_rel"].clip(-1, 1)  # 限制异常值
 
-        # 4. 符号特征 (-1, 0, 1)
-        df["delta_sign"] = df["delta_abs"].apply(lambda x: -1 if x < 0 else (1 if x > 0 else 0))
+        bins_delta = [-1.0, -0.5, 0.0, 0.5, 1.0]
+        labels_delta = [0, 1, 2, 3]   # 4 个等级值
+        df["amount_delta_level"] = pd.cut(
+            df["delta_rel"],
+            bins=bins_delta,
+            labels=labels_delta,
+            include_lowest=True
+        ).astype(str)   # 保留数值，若需要字符串可转 str
 
-        # 5. 离散等级 (相对差分箱)
-        bins = [-1.0, -0.8, -0.6, -0.4, -0.2, 0, 0.2, 0.5, 1.0]
-        labels = range(1, len(bins))
-        df["amount_delta_level"] = pd.cut(df["delta_rel"], bins=bins, labels=labels, include_lowest=True)
+        # 4. 符号特征 (-1, 0, 1)
+        df["delta_sign"] = df["delta_abs"].apply(lambda x: 0 if x < 0 else (2 if x > 0 else 1)).astype(str)
+
 
         # sort by start time
         df = df.sort_values(["subject_id", "hadm_id", "starttime"], ascending=True)
@@ -488,6 +524,8 @@ class MIMIC4Dataset(BaseEHRDataset):
                             "amount": row["amount"],
                             "originalamount": row["originalamount"],
                             "originalamount_normalized": row["originalamount_normalized"],
+                            "amount_normalized": row["amount_normalized"],
+                            "amount_cont_level": row["amount_cont_level"],
                             "inj_itemid": row["itemid"]
                         }
                     )

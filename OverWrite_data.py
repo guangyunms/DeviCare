@@ -301,6 +301,7 @@ class Visit:
             amount = event.additional_info.get("amount", None)
             originalamount = event.additional_info.get("originalamount", None)
             originalamount_normalized = event.additional_info.get("originalamount_normalized", None)
+            amount_normalized = event.additional_info.get("amount_normalized", None)
             timestamp = event.timestamp
             inj_itemid = event.additional_info.get("inj_itemid", None)
 
@@ -309,11 +310,12 @@ class Visit:
             delta_rel = event.additional_info.get("delta_rel", None)
             delta_sign = event.additional_info.get("delta_sign", None)
             AMOUNT_cont = event.additional_info.get("amount_cont", None)
+            AMOUNT_cont_level = event.additional_info.get("amount_cont_level", None)
 
-            # print(AMOUNT_delta_level, delta_abs, delta_rel, delta_sign, AMOUNT_cont)
+            # print(AMOUNT_delta_level, delta_abs, delta_rel, delta_sign, AMOUNT_cont) 
 
-            if amount is not None and originalamount is not None and timestamp is not None and inj_itemid is not None and AMOUNT_delta_level is not None and delta_abs is not None and delta_rel is not None and delta_sign is not None and AMOUNT_cont is not None:
-                events.append((amount, originalamount, timestamp, inj_itemid, AMOUNT_delta_level, delta_abs, delta_rel, delta_sign, AMOUNT_cont, originalamount_normalized))
+            if amount is not None and originalamount is not None and timestamp is not None and inj_itemid is not None and AMOUNT_delta_level is not None and delta_abs is not None and delta_rel is not None and delta_sign is not None and originalamount_normalized is not None and AMOUNT_cont is not None and AMOUNT_cont_level is not None:
+                events.append((amount, originalamount, timestamp, inj_itemid, AMOUNT_delta_level, delta_abs, delta_rel, delta_sign, AMOUNT_cont, originalamount_normalized, amount_normalized, AMOUNT_cont_level))
 
         return events
     def get_mimic4_input_events_with_amounts(self):
@@ -333,6 +335,7 @@ class Visit:
             amount = event.additional_info.get("amount", None)
             originalamount = event.additional_info.get("originalamount", None)
             originalamount_normalized = event.additional_info.get("originalamount_normalized", None)
+            amount_normalized = event.additional_info.get("amount_normalized", None)
             timestamp = event.timestamp
             inj_itemid = event.additional_info.get("inj_itemid", None)
 
@@ -341,9 +344,10 @@ class Visit:
             delta_rel = event.additional_info.get("delta_rel", None)
             delta_sign = event.additional_info.get("delta_sign", None)
             AMOUNT_cont = event.additional_info.get("amount_cont", None)
+            AMOUNT_cont_level = event.additional_info.get("amount_cont_level", None)
 
-            if amount is not None and originalamount is not None and timestamp is not None and inj_itemid is not None and AMOUNT_delta_level is not None and delta_abs is not None and delta_rel is not None and delta_sign is not None and AMOUNT_cont is not None:
-                events.append((amount, originalamount, timestamp, inj_itemid, AMOUNT_delta_level, delta_abs, delta_rel, delta_sign, AMOUNT_cont, originalamount_normalized))
+            if amount is not None and originalamount is not None and timestamp is not None and inj_itemid is not None and AMOUNT_delta_level is not None and delta_abs is not None and delta_rel is not None and delta_sign is not None and originalamount_normalized is not None and AMOUNT_cont is not None and AMOUNT_cont_level is not None:
+                events.append((amount, originalamount, timestamp, inj_itemid, AMOUNT_delta_level, delta_abs, delta_rel, delta_sign, AMOUNT_cont, originalamount_normalized, amount_normalized, AMOUNT_cont_level))
 
         return events
     @property

@@ -290,6 +290,7 @@ class MIMIC3Dataset(BaseEHRDataset):
                 "ITEMID": str,
                 "PATIENTWEIGHT": str,
                 "ORIGINALAMOUNT": str,
+                "AMOUNT": str,
             },
             on_bad_lines='skip',
         )
@@ -306,28 +307,58 @@ class MIMIC3Dataset(BaseEHRDataset):
 
         # ========== Step 2: 原始ORIGINALAMOUNT分箱 ==========
         scaler = MinMaxScaler()
-        normalization_results = []
+        org_normalization_results = []
 
         for itemid, group in tqdm(df.groupby("ITEMID"), desc="Normalizing ORIGINALAMOUNT per ITEMID"):
             if len(group) > 0:
                 amounts = group["ORIGINALAMOUNT"].values.reshape(-1, 1)
                 normalized = scaler.fit_transform(amounts).flatten()
                 binned = np.digitize(normalized, np.linspace(0, 1, 11)) - 1  # 10个等级(0-9)
-                normalization_results.append(pd.DataFrame({
+                org_normalization_results.append(pd.DataFrame({
                     "index": group.index,
                     "ORIGINALAMOUNT_NORMALIZED": binned
                 }))
 
+        org_norm_df = pd.concat(org_normalization_results).set_index("index")
+        df["ORIGINALAMOUNT_NORMALIZED"] = org_norm_df["ORIGINALAMOUNT_NORMALIZED"].astype(str)
+
+        normalization_results = []
+
+        for itemid, group in tqdm(df.groupby("ITEMID"), desc="Normalizing AMOUNT per ITEMID"):
+            if len(group) > 0:
+                amounts = group["AMOUNT"].values.reshape(-1, 1)
+                normalized = scaler.fit_transform(amounts).flatten()
+                binned = np.digitize(normalized, np.linspace(0, 1, 11)) - 1  # 10个等级(0-9)
+                normalization_results.append(pd.DataFrame({
+                    "index": group.index,
+                    "AMOUNT_NORMALIZED": binned
+                }))
+
         norm_df = pd.concat(normalization_results).set_index("index")
-        df["ORIGINALAMOUNT_NORMALIZED"] = norm_df["ORIGINALAMOUNT_NORMALIZED"].astype(str)
+        df["AMOUNT_NORMALIZED"] = norm_df["AMOUNT_NORMALIZED"].astype(str)
 
         # ========== Step 3: 构造扩展剂量特征 ==========
-        eps = 1e-6
+
+        eps = 1e-8  # 避免除零
 
         df["AMOUNT"] = np.where(df["AMOUNT"] < 0, 0, df["AMOUNT"])
 
-        # 1. 对值进行 log1p 变换
         df["amount_cont"] = np.log1p(df["AMOUNT"] + eps)
+
+        amount_cont_levels = []
+        for itemid, group in tqdm(df.groupby("ITEMID"), desc="Normalizing amount_cont per ITEMID"):
+            if len(group) > 0:
+                amounts = group["amount_cont"].values.reshape(-1, 1)
+                normalized = scaler.fit_transform(amounts).flatten()
+                binned = np.digitize(normalized, np.linspace(0, 1, 11)) - 1  # 0-9
+                amount_cont_levels.append(pd.DataFrame({
+                    "index": group.index,
+                    "amount_cont_level": binned.astype(str)
+                }))
+        amount_cont_level_df = pd.concat(amount_cont_levels).set_index("index")
+        df["amount_cont_level"] = amount_cont_level_df["amount_cont_level"].astype(str)
+        
+        
 
         # 2. 绝对差
         df["delta_abs"] = df["AMOUNT"] - df["ORIGINALAMOUNT"]
@@ -336,15 +367,19 @@ class MIMIC3Dataset(BaseEHRDataset):
         df["delta_rel"] = df["delta_abs"] / (df["ORIGINALAMOUNT"] + eps)
         df["delta_rel"] = df["delta_rel"].clip(-1, 1)  # 限制异常值
 
-        # 4. 符号特征 (-1, 0, 1)
-        df["delta_sign"] = df["delta_abs"].apply(lambda x: -1 if x < 0 else (1 if x > 0 else 0))
+        bins_delta = [-1.0, -0.5, 0.0, 0.5, 1.0]
+        labels_delta = [0, 1, 2, 3]   # 4 个等级值
+        df["amount_delta_level"] = pd.cut(
+            df["delta_rel"],
+            bins=bins_delta,
+            labels=labels_delta,
+            include_lowest=True
+        ).astype(str)
 
-        # 5. 离散等级 (相对差分箱)
-        bins = [-1.0, -0.8, -0.6, -0.4, -0.2, 0, 0.2, 0.5, 1.0]
-        labels = range(1, len(bins))
-        df["amount_delta_level"] = pd.cut(df["delta_rel"], bins=bins, labels=labels, include_lowest=True)
-        # df.loc[df["amount_delta_level"] == "nan", "amount_delta_level"] = "0"
-        # df["amount_delta_level"] = pd.qcut(df["delta_rel"], q=10, labels=False)
+
+
+        # 4. 符号特征 (-1, 0, 1)
+        df["delta_sign"] = df["delta_abs"].apply(lambda x: 0 if x < 0 else (2 if x > 0 else 1)).astype(str)
 
 
         # ========== Step 4: 排序 ==========
@@ -380,6 +415,8 @@ class MIMIC3Dataset(BaseEHRDataset):
                             "amount": row["AMOUNT"],
                             "originalamount": row["ORIGINALAMOUNT"],
                             "originalamount_normalized": row["ORIGINALAMOUNT_NORMALIZED"],
+                            "amount_normalized": row["AMOUNT_NORMALIZED"],
+                            "amount_cont_level": row["amount_cont_level"],
                             "inj_itemid": row["ITEMID"],
                         }
                     )
